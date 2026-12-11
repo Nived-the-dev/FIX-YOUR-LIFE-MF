@@ -1,16 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
- <application android:label="FIX YOUR LIFE MF" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar" android:supportsRtl="true">
+ <application android:label="FIX YOUR LIFE MF" android:allowBackup="false" android:icon="@drawable/app_icon" android:theme="@android:style/Theme.Material.NoActionBar" android:supportsRtl="true">
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
-  <receiver android:name=".ProtectionAdmin" android:exported="true" android:permission="android.permission.BIND_DEVICE_ADMIN" android:label="FIX YOUR LIFE MF — managed protection">
-   <meta-data android:name="android.app.device_admin" android:resource="@xml/protection_admin"/>
-   <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/></intent-filter>
-  </receiver>
-  <service android:name=".ShortVideoService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:label="FIX YOUR LIFE MF — short-video filter">
-   <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
-   <meta-data android:name="android.accessibilityservice" android:resource="@xml/short_video_service"/>
-  </service>
  </application>
 </manifest>
