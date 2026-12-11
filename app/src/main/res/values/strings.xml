@@ -1,1 +1,0 @@
-<resources><string name="service_description">Opt-in short-video screen detection. Reads interface structure only in selected social apps, performs Back on matching video screens, and does not store or transmit screen content. You can disable it in Android Accessibility settings.</string></resources>
