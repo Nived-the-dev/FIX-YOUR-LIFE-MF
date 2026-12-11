@@ -25,6 +25,8 @@ public class MainActivity extends Activity {
     private TextView status;
     private TextView help;
     private PowerView power;
+    private ManagedDns managed;
+    private boolean busy;
     private android.content.SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
@@ -34,6 +36,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences(PREF, MODE_PRIVATE);
+        managed = new ManagedDns(this);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         LinearLayout layout = new LinearLayout(this);
@@ -43,7 +46,7 @@ public class MainActivity extends Activity {
         layout.setBackgroundColor(Color.BLACK);
         power = new PowerView();
         power.setContentDescription("Configure or recover protection");
-        power.setOnClickListener(v -> { if (prefs.getBoolean("armed",false)) recover(); else setup(); });
+        power.setOnClickListener(v -> { if(busy)return; if (prefs.getBoolean("armed",false)) recover(); else setup(); });
         layout.addView(power,new LinearLayout.LayoutParams(dp(150),dp(150)));
         status = new TextView(this);
         status.setGravity(Gravity.CENTER);
@@ -57,7 +60,7 @@ public class MainActivity extends Activity {
         help.setTextColor(0xff999999);
         help.setPadding(dp(8),dp(12),dp(8),dp(16));
         layout.addView(help,new LinearLayout.LayoutParams(-1,-2));
-        help.setOnClickListener(v -> setup());
+        help.setOnClickListener(v -> { if(!busy) setup(); });
         setContentView(layout);
     }
     @Override protected void onResume(){ super.onResume(); handler.removeCallbacks(refresh); handler.post(refresh); }
@@ -80,12 +83,15 @@ public class MainActivity extends Activity {
     }
     private void update(){
         boolean armed=prefs.getBoolean("armed",false), dns=dnsActive(), svc=serviceActive();
-        boolean active=armed && dns && svc;
+        boolean requested=prefs.getBoolean("managed_requested",false);
+        boolean managedOk=managed.configured();
+        boolean active=armed && dns && svc && (!requested || managedOk);
         power.color=active?0xff43dc8b:armed?0xffffb454:Color.WHITE;
         power.invalidate();
         status.setTextColor(power.color);
-        status.setText(active?"FILTERS CONNECTED":armed?"PROTECTION INCOMPLETE":"PROTECTION INACTIVE");
+        status.setText(busy?"CHECKING POLICY":active?(managedOk?"MANAGED FILTERS CONNECTED":"FILTERS CONNECTED"):armed?"PROTECTION INCOMPLETE":"PROTECTION INACTIVE");
         help.setText(armed?("Family DNS: "+(dns?"connected":"not verified")+"   |   Short-video service: "+(svc?"enabled":"off")+"\nTap here for setup or repair"):"Tap power to configure");
+        if(armed) help.append("\n"+(managedOk?"Managed DNS policy verified":requested?"Managed policy not verified":"Personal mode — system controls available"));
     }
     private void setup(){
         String[] choices={"1. Configure family DNS","2. Enable short-video filter","3. Activate / set trusted-adult PIN"};
@@ -109,17 +115,40 @@ public class MainActivity extends Activity {
     }
     private void activate(){
         if(prefs.getBoolean("armed",false)){ update(); return; }
-        if(!dnsActive()||!serviceActive()){ new AlertDialog.Builder(this).setMessage("Complete and verify both Android setup steps first.").setPositiveButton("OK",null).show();return; }
+        if((!dnsActive()&&!managed.available())||!serviceActive()){ new AlertDialog.Builder(this).setMessage("Complete and verify both Android setup steps first.").setPositiveButton("OK",null).show();return; }
         final EditText pin=pinField();
         new AlertDialog.Builder(this).setTitle("Trusted adult: choose recovery PIN")
-          .setMessage("Use at least six digits. This PIN only controls this app; Android's own settings and uninstall remain available.")
+          .setMessage("Use 6–12 digits. On personal phones this PIN controls only this app. On an already guardian-managed device you may separately authorize managed DNS.")
           .setView(pin).setPositiveButton("Activate",(d,w)->{
               String p=pin.getText().toString();
               if(!p.matches("[0-9]{6,12}")){ Toast.makeText(this,"Use 6–12 digits.",Toast.LENGTH_LONG).show();return; }
               try { byte[] salt=new byte[16]; new SecureRandom().nextBytes(salt);
-                prefs.edit().putString("salt",Base64.encodeToString(salt,Base64.NO_WRAP)).putString("hash",Base64.encodeToString(derive(p,salt),Base64.NO_WRAP)).putBoolean("armed",true).apply(); update();
+                if(!prefs.edit().putString("salt",Base64.encodeToString(salt,Base64.NO_WRAP)).putString("hash",Base64.encodeToString(derive(p,salt),Base64.NO_WRAP)).putBoolean("armed",true).commit()) throw new IllegalStateException("Unable to save recovery settings"); update();
+                if(managed.available()) offerManaged();
               }catch(Exception e){Toast.makeText(this,"Activation failed.",Toast.LENGTH_LONG).show();}
           }).setNegativeButton("Cancel",null).show();
+    }
+    private void offerManaged(){
+        new AlertDialog.Builder(this).setTitle("Guardian-managed DNS")
+          .setMessage("This phone is already formally managed by this app. A trusted adult must authorize this policy. Android will enforce the family resolver and restrict DNS changes. Recovery uses the adult PIN; device management itself remains under the administrator's control. DNS outages may interrupt internet service. No calling or emergency restrictions are applied.")
+          .setPositiveButton("Guardian authorizes",(d,w)->{
+              if(!prefs.edit().putBoolean("managed_requested",true).commit()) return;
+              policyWork(false);
+          }).setNegativeButton("Personal filtering only",null).show();
+    }
+    private void policyWork(boolean release){
+        if(busy)return;
+        busy=true;update();
+        new Thread(()->{
+            String error=null;
+            try{
+                if(release){managed.release();if(!prefs.edit().clear().commit())throw new IllegalStateException("Recovery state could not be saved");}
+                else managed.enforce();
+            }catch(Exception e){error=e.getMessage()==null?"Android policy operation failed":e.getMessage();}
+            final String result=error;
+            runOnUiThread(()->{busy=false;update();if(result!=null&&!isFinishing())
+                new AlertDialog.Builder(this).setTitle("Policy not confirmed").setMessage(result+". Contact the trusted administrator if needed.").setPositiveButton("OK",null).show();});
+        },"managed-dns-policy").start();
     }
     private EditText pinField(){ EditText e=new EditText(this);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);e.setHint("PIN");return e; }
     private byte[] derive(String pin,byte[] salt)throws Exception{
@@ -129,12 +158,12 @@ public class MainActivity extends Activity {
     private void recover(){
         EditText pin=pinField();
         new AlertDialog.Builder(this).setTitle("Trusted-adult recovery").setView(pin)
-          .setMessage("Enter the recovery PIN to stop this app's short-video blocking. Family DNS is managed separately by Android.")
+          .setMessage("Enter the trusted-adult PIN to recover app protection and release any DNS restriction set by this app. Device management is administered separately.")
           .setPositiveButton("Deactivate",(d,w)->{
             try{ byte[] salt=Base64.decode(prefs.getString("salt",""),Base64.NO_WRAP);
                  byte[] hash=Base64.decode(prefs.getString("hash",""),Base64.NO_WRAP);
                  if(MessageDigest.isEqual(hash,derive(pin.getText().toString(),salt))){
-                   prefs.edit().clear().apply();update();
+                   if(prefs.getBoolean("managed_requested",false)){policyWork(true);}else{prefs.edit().clear().apply();update();}
                  }else Toast.makeText(this,"Incorrect PIN.",Toast.LENGTH_SHORT).show();
             }catch(Exception e){Toast.makeText(this,"Recovery failed. Android settings remain available.",Toast.LENGTH_LONG).show();}
           }).setNegativeButton("Cancel",null).show();
