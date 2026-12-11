@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
     private TextView help;
     private PowerView power;
     private ManagedDns managed;
+    private UninstallProtection uninstallProtection;
     private boolean busy;
     private android.content.SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -37,6 +38,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences(PREF, MODE_PRIVATE);
         managed = new ManagedDns(this);
+        uninstallProtection = new UninstallProtection(this);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         LinearLayout layout = new LinearLayout(this);
@@ -85,20 +87,25 @@ public class MainActivity extends Activity {
         boolean armed=prefs.getBoolean("armed",false), dns=dnsActive(), svc=serviceActive();
         boolean requested=prefs.getBoolean("managed_requested",false);
         boolean managedOk=managed.configured();
-        boolean active=armed && dns && svc && (!requested || managedOk);
+        boolean adminActive=uninstallProtection.isActive();
+        boolean adminRequested=prefs.getBoolean("admin_requested",false);
+        boolean active=armed && dns && svc && (!requested || managedOk) && (!adminRequested || adminActive);
         power.color=active?0xff43dc8b:armed?0xffffb454:Color.WHITE;
         power.invalidate();
         status.setTextColor(power.color);
         status.setText(busy?"CHECKING POLICY":active?(managedOk?"MANAGED FILTERS CONNECTED":"FILTERS CONNECTED"):armed?"PROTECTION INCOMPLETE":"PROTECTION INACTIVE");
         help.setText(armed?("Family DNS: "+(dns?"connected":"not verified")+"   |   Short-video service: "+(svc?"enabled":"off")+"\nTap here for setup or repair"):"Tap power to configure");
-        if(armed) help.append("\n"+(managedOk?"Managed DNS policy verified":requested?"Managed policy not verified":"Personal mode — system controls available"));
+        if(armed) {
+            help.append("\n"+(managedOk?"Managed DNS policy verified":requested?"Managed policy not verified":"Personal mode — system controls available"));
+            help.append("\n"+(adminActive?(uninstallProtection.isManaged()?"Managed administrator active":"Uninstall protection: administrator active"):"Uninstall protection: not active"));
+        }
     }
     private void setup(){
-        String[] choices={"1. Configure family DNS","2. Enable short-video filter","3. Activate / set trusted-adult PIN"};
+        String[] choices={"1. Configure family DNS","2. Enable short-video filter","3. Activate / set trusted-adult PIN","4. Enable uninstall protection"};
         new AlertDialog.Builder(this).setTitle("Protection setup")
           .setMessage("Family DNS filters adult sites and enforces supported safe search. The short-video service reads interface structure only in selected apps and returns Back on recognized screens. Nothing is saved or uploaded by this app. Android settings and emergency functions remain accessible. Blocking is not guaranteed.")
           .setPositiveButton("Continue",(d,w)->new AlertDialog.Builder(this).setTitle("Setup steps")
-              .setItems(choices,(x,i)->{ if(i==0) dnsSetup(); else if(i==1) accessibilitySetup(); else activate(); }).setNegativeButton("Close",null).show())
+              .setItems(choices,(x,i)->{ if(i==0) dnsSetup(); else if(i==1) accessibilitySetup(); else if(i==2) activate(); else offerUninstallProtection(); }).setNegativeButton("Close",null).show())
           .setNegativeButton("Cancel",null).show();
     }
     private void dnsSetup(){
@@ -124,9 +131,24 @@ public class MainActivity extends Activity {
               if(!p.matches("[0-9]{6,12}")){ Toast.makeText(this,"Use 6–12 digits.",Toast.LENGTH_LONG).show();return; }
               try { byte[] salt=new byte[16]; new SecureRandom().nextBytes(salt);
                 if(!prefs.edit().putString("salt",Base64.encodeToString(salt,Base64.NO_WRAP)).putString("hash",Base64.encodeToString(derive(p,salt),Base64.NO_WRAP)).putBoolean("armed",true).commit()) throw new IllegalStateException("Unable to save recovery settings"); update();
-                if(managed.available()) offerManaged();
+                if(managed.available()) offerManaged(); else offerUninstallProtection();
               }catch(Exception e){Toast.makeText(this,"Activation failed.",Toast.LENGTH_LONG).show();}
           }).setNegativeButton("Cancel",null).show();
+    }
+    private void offerUninstallProtection(){
+        if(!prefs.getBoolean("armed",false)){
+            new AlertDialog.Builder(this).setMessage("Activate protection and save the trusted-adult PIN first.").setPositiveButton("OK",null).show(); return;
+        }
+        if(uninstallProtection.isActive()){
+            new AlertDialog.Builder(this).setMessage("Android administrator permission is already active. The device's normal recovery controls remain available.").setPositiveButton("OK",null).show();return;
+        }
+        new AlertDialog.Builder(this).setTitle("Uninstall protection")
+            .setMessage("Android can require an additional administrator-deactivation step before uninstalling. This is not an irreversible lock. Android Settings remains available; the trusted adult can also use the recovery PIN in this app.")
+            .setPositiveButton("Request permission",(d,w)->{
+                if(!prefs.edit().putBoolean("admin_requested",true).commit()) return;
+                try{startActivity(uninstallProtection.activationIntent());}
+                catch(Exception e){Toast.makeText(this,"Administrator setup is unavailable on this device.",Toast.LENGTH_LONG).show();}
+            }).setNegativeButton("Not now",null).show();
     }
     private void offerManaged(){
         new AlertDialog.Builder(this).setTitle("Guardian-managed DNS")
@@ -158,12 +180,12 @@ public class MainActivity extends Activity {
     private void recover(){
         EditText pin=pinField();
         new AlertDialog.Builder(this).setTitle("Trusted-adult recovery").setView(pin)
-          .setMessage("Enter the trusted-adult PIN to recover app protection and release any DNS restriction set by this app. Device management is administered separately.")
+          .setMessage("Enter the trusted-adult PIN to stop filtering and release personal administrator permission or this app’s managed DNS restriction. Formal device management is administered separately.")
           .setPositiveButton("Deactivate",(d,w)->{
             try{ byte[] salt=Base64.decode(prefs.getString("salt",""),Base64.NO_WRAP);
                  byte[] hash=Base64.decode(prefs.getString("hash",""),Base64.NO_WRAP);
                  if(MessageDigest.isEqual(hash,derive(pin.getText().toString(),salt))){
-                   if(prefs.getBoolean("managed_requested",false)){policyWork(true);}else{prefs.edit().clear().apply();update();}
+                   if(prefs.getBoolean("managed_requested",false)){policyWork(true);}else{uninstallProtection.releasePersonal();prefs.edit().clear().apply();update();}
                  }else Toast.makeText(this,"Incorrect PIN.",Toast.LENGTH_SHORT).show();
             }catch(Exception e){Toast.makeText(this,"Recovery failed. Android settings remain available.",Toast.LENGTH_LONG).show();}
           }).setNegativeButton("Cancel",null).show();
